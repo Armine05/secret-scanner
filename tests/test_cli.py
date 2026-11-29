@@ -46,7 +46,7 @@ def test_fatal_io_error_exits_two(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def fail(_: Path) -> None:
+    def fail(*_: object, **__: object) -> None:
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(cli, "scan_path", fail)
@@ -79,3 +79,54 @@ def test_json_format_uses_same_redaction(
     assert len(payload) == 1
     assert payload[0]["value"] == "[REDACTED]"
     assert "rules" in payload[0]
+    assert payload[0]["severity"] == "high"
+
+
+@pytest.mark.parametrize(
+    ("line", "options", "expected"),
+    [
+        ('secret = "abcdefghijklmnop"\n', ["--fail-on", "high"], 0),
+        ('secret = "abcdefghijklmnop"\n', ["--fail-on", "medium"], 0),
+        ('secret = "abcdefghijklmnop"\n', ["--fail-on", "low"], 1),
+        ("DB_PASSWORD=Sup3rSecret!\n", ["--fail-on", "high"], 1),
+    ],
+)
+def test_fail_on_threshold(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    line: str,
+    options: list[str],
+    expected: int,
+) -> None:
+    (tmp_path / "config.env").write_text(line, encoding="utf-8")
+
+    assert cli.main([str(tmp_path), *options]) == expected
+    capsys.readouterr()
+
+
+def test_sarif_output_and_stderr_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "config.env").write_text("DB_PASSWORD=Sup3rSecret!\n", encoding="utf-8")
+
+    assert cli.main([str(tmp_path), "--format", "sarif"]) == cli.EXIT_FINDINGS
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert document["version"] == "2.1.0"
+    assert "Sup3rSecret!" not in captured.out
+    assert "Scanned" in captured.err
+
+
+def test_max_file_size_must_be_positive() -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--max-file-size", "0"])
+    assert exc.value.code == 2
+
+
+def test_verbose_and_quiet_flags_are_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main([str(tmp_path), "--quiet"]) == cli.EXIT_CLEAN
+    capsys.readouterr()
+    assert cli.main([str(tmp_path), "--verbose"]) == cli.EXIT_CLEAN
+    capsys.readouterr()

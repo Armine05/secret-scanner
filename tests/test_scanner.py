@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from secret_scanner.models import ScanStats
 from secret_scanner.scanner import scan_file, scan_path
 
 
@@ -104,3 +105,57 @@ def test_findings_are_sorted_by_file_and_line(tmp_path: Path) -> None:
 def test_invalid_target_raises(tmp_path: Path) -> None:
     with pytest.raises(NotADirectoryError):
         scan_path(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("comment", ["# nosecret", "// nosecret"])
+def test_inline_suppression(tmp_path: Path, comment: str) -> None:
+    (tmp_path / "app.py").write_text(
+        f'api_key = "abcdefgh12345678" {comment}\n', encoding="utf-8"
+    )
+    stats = ScanStats()
+
+    assert scan_path(tmp_path, stats=stats) == []
+    assert stats.suppressed_lines == 1
+
+
+@pytest.mark.parametrize(
+    "value", ["your_api_key_here", "changeme", "example", "placeholder", "dummy"]
+)
+def test_placeholder_values_are_ignored(tmp_path: Path, value: str) -> None:
+    (tmp_path / "config.env").write_text(f'api_key = "{value}"\n', encoding="utf-8")
+
+    assert scan_path(tmp_path) == []
+
+
+def test_gitignore_rules_are_respected(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text("*.env\n!keep.env\n", encoding="utf-8")
+    (tmp_path / "secret.env").write_text("DB_PASSWORD=Sup3rSecret!\n", encoding="utf-8")
+    (tmp_path / "keep.env").write_text("DB_PASSWORD=Sup3rSecret!\n", encoding="utf-8")
+
+    findings = scan_path(tmp_path)
+
+    assert [Path(f.file).name for f in findings] == ["keep.env"]
+
+
+def test_include_and_exclude_globs(tmp_path: Path) -> None:
+    for name in ("a.env", "b.env"):
+        (tmp_path / name).write_text("DB_PASSWORD=Sup3rSecret!\n", encoding="utf-8")
+
+    included = scan_path(tmp_path, include=["a.env"])
+    excluded = scan_path(tmp_path, exclude=["b.env"])
+
+    assert [Path(f.file).name for f in included] == ["a.env"]
+    assert [Path(f.file).name for f in excluded] == ["a.env"]
+
+
+def test_scan_stats_are_collected(tmp_path: Path) -> None:
+    (tmp_path / "config.env").write_text("DB_PASSWORD=Sup3rSecret!\n", encoding="utf-8")
+    (tmp_path / "data.bin").write_bytes(b"\x00binary")
+    stats = ScanStats()
+
+    findings = scan_path(tmp_path, stats=stats)
+
+    assert len(findings) == 1
+    assert stats.files_scanned == 1
+    assert stats.files_skipped == 1
+    assert "Scanned 1 file(s)" in stats.summary(len(findings))
