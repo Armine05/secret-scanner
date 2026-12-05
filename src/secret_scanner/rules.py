@@ -19,6 +19,25 @@ _VALUE = r"[^\s\"';,#]{8,}"
 _AWS_VALUE = r"(?<![0-9A-Za-z/+])[0-9A-Za-z/+]{40}(?![0-9A-Za-z/+])"
 _APP_KEY_VALUE = r"(?:base64:)?[A-Za-z0-9:+/=_-]{20,}"
 
+# Bare values are additionally guarded against looking like Python code. A
+# ``(`` anywhere in the upcoming token means a call expression such as
+# ``var.get().strip()``; parentheses are excluded from the captured value so a
+# call's trailing ``)`` is not reported as part of a credential either.
+_CALL_GUARD = r"(?![^\s\"';,#]*[(])"
+_BARE_TOKEN = r"[^\s\"';,#()]{8,}"
+_BARE_VALUE = _CALL_GUARD + _BARE_TOKEN
+
+# Generic Secret rejects bare values made only of lowercase snake_case
+# identifiers (e.g. ``root_key``). A real credential carries at least one
+# digit, uppercase letter or symbol within the token.
+_ENTROPY_GUARD = r"(?=[^\s\"';,#()]*[^\s\"';,#()a-z_])"
+_GENERIC_BARE_VALUE = _CALL_GUARD + _ENTROPY_GUARD + _BARE_TOKEN
+
+# In Python, a bare ``key`` right after ``{`` or ``(`` is a dict-comprehension
+# key or a keyword argument (``{key: ..., ...}``, ``.sort(key=...)``), not a
+# credential variable name.
+_GENERIC_KEY = r"(?i:(?<![A-Za-z0-9{(,])(?:secret|token|key)(?![A-Za-z0-9]))"
+
 PLACEHOLDER_VALUES = frozenset(
     {
         "your_api_key_here",
@@ -52,11 +71,17 @@ _PLACEHOLDER_RE = re.compile(
 SUPPRESSION_RE = re.compile(r"(?:#|//)\s*nosecret\b", re.IGNORECASE)
 
 
-def assignment(key: str, value: str) -> str:
-    """Build a regex for ``KEY=value``, ``KEY: value`` and quoted variants."""
+def assignment(key: str, value: str, *, bare: str | None = None) -> str:
+    """Build a regex for ``KEY=value``, ``KEY: value`` and quoted variants.
+
+    ``value`` formats quoted values, which are taken at face value. ``bare``
+    formats the unquoted branch and may reject code-like tokens while still
+    accepting the same value inside quotes; it defaults to ``value``.
+    """
+    bare_value = value if bare is None else bare
     return (
         rf"(?:export\s+)?(?:{key})[\"']?\s*[:=]\s*"
-        rf"(?P<secret>\"{value}\"|'{value}'|{value})"
+        rf"(?P<secret>\"{value}\"|'{value}'|{_CALL_GUARD}{bare_value})"
     )
 
 
@@ -148,14 +173,14 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "JWT Secret",
-        re.compile(assignment(r"(?i:jwt[_-]?secret)", _VALUE)),
+        re.compile(assignment(r"(?i:jwt[_-]?secret)", _VALUE, bare=_BARE_VALUE)),
         "JWT signing secret assignment",
         "high",
         "medium",
     ),
     Rule(
         "API Key",
-        re.compile(assignment(r"(?i:api[_-]?key)", _VALUE)),
+        re.compile(assignment(r"(?i:api[_-]?key)", _VALUE, bare=_BARE_VALUE)),
         "Generic API key assignment",
         "medium",
         "medium",
@@ -166,6 +191,7 @@ RULES: tuple[Rule, ...] = (
             assignment(
                 r"(?i:(?<![A-Za-z0-9])(?:db[_-]?password|password|passwd)(?![A-Za-z0-9]))",
                 _VALUE,
+                bare=_BARE_VALUE,
             )
         ),
         "Database or application password assignment",
@@ -183,8 +209,9 @@ RULES: tuple[Rule, ...] = (
         "Generic Secret",
         re.compile(
             assignment(
-                r"(?i:(?<![A-Za-z0-9])(?:secret|token|key)(?![A-Za-z0-9]))",
+                _GENERIC_KEY,
                 _VALUE,
+                bare=_GENERIC_BARE_VALUE,
             )
         ),
         "Generic secret/token/key assignment",

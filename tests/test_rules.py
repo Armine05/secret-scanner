@@ -109,3 +109,35 @@ def test_rules_carry_severity_and_confidence() -> None:
     generic = next(rule for rule in RULES if rule.name == "Generic Secret")
     assert generic.severity == "low"
     assert generic.confidence == "low"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "self.result = {key: var.get().strip() for key, var in self.vars.items()}",
+        "roots.sort(key=root_key)",
+        "node: sorted(graph.successors(node), key=child_key)",
+        "key = root_key",
+        "key: child_key,",
+        "token = my_function()",
+        "api_key = os.environ.get('API_KEY')",
+        "password = get_password()",
+    ],
+)
+def test_python_code_is_not_a_secret(line: str) -> None:
+    assert rule_names(line) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("DB_PASSWORD=SuperSecret123!", "Database Password"),
+        ("api_key: abcdefgh12345678", "API Key"),
+        ("secret=MySecret123!", "Generic Secret"),
+        ('password = "Sup3r!Secret"', "Database Password"),
+        ('api_key: "abcdefgh12345678"', "API Key"),
+        ('secret = "MySecret123!"', "Generic Secret"),
+    ],
+)
+def test_valid_unquoted_and_quoted_secrets(line: str, expected: str) -> None:
+    assert expected in rule_names(line)

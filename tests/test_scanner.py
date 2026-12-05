@@ -159,3 +159,35 @@ def test_scan_stats_are_collected(tmp_path: Path) -> None:
     assert stats.files_scanned == 1
     assert stats.files_skipped == 1
     assert "Scanned 1 file(s)" in stats.summary(len(findings))
+
+
+def test_python_code_idioms_are_not_reported(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "self.result = {key: var.get().strip() for key, var in self.vars.items()}\n"
+        "roots.sort(key=root_key)\n"
+        "node: sorted(graph.successors(node), key=child_key)\n",
+        encoding="utf-8",
+    )
+
+    assert scan_path(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("DB_PASSWORD=SuperSecret123!", "Database Password"),
+        ("api_key: abcdefgh12345678", "API Key"),
+        ("secret=MySecret123!", "Generic Secret"),
+        ('password = "Sup3r!Secret"', "Database Password"),
+        ('api_key: "abcdefgh12345678"', "API Key"),
+    ],
+)
+def test_valid_secrets_are_still_reported(
+    tmp_path: Path, line: str, expected: str
+) -> None:
+    (tmp_path / "config.env").write_text(f"{line}\n", encoding="utf-8")
+
+    findings = scan_path(tmp_path)
+
+    assert len(findings) == 1
+    assert expected in findings[0].rule_names
